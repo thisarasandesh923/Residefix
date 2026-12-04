@@ -1,7 +1,8 @@
-// ResideFix — Jenkins CI pipeline (Ubuntu lab PC)
+// ResideFix — Jenkins CI/CD pipeline (Ubuntu lab PC)
 //
 // Every branch: backend tests, frontend lint/test/build, and (when Docker is usable)
 // a Docker image build plus a full-stack smoke test on a separate port.
+// dev-main only: the Deploy stage then updates the running ResideFix on port 8081.
 //
 // Made for a locked-down lab PC: it needs NO sudo and NO extra Jenkins plugins.
 //   - Node.js: uses the PC's node if it is v22+, otherwise downloads Node into the
@@ -9,7 +10,7 @@
 //   - Docker:  if the Jenkins user cannot run Docker, the Docker stages are skipped
 //     (shown as "skipped", not failed) and the backend API tests that need MongoDB
 //     report as skipped. Everything else still runs.
-// It never touches Jenkins (port 8080) or a running ResideFix stack or its data.
+// It never touches Jenkins (port 8080), and the deploy never deletes the database.
 // Setup guide: docs/JENKINS.md
 
 // Runs a shell command with the downloaded Node (if any) first on PATH.
@@ -31,6 +32,10 @@ pipeline {
     parameters {
         string(name: 'AGENT_LABEL', defaultValue: 'rootless-user-agent',
                description: 'Jenkins agent (node name or label) to run on')
+        string(name: 'DEPLOY_PORT', defaultValue: '8081',
+               description: 'Port for the deployed ResideFix (8080 is Jenkins itself)')
+        booleanParam(name: 'FORCE_DEPLOY', defaultValue: false,
+                     description: 'Also deploy when the build is not from dev-main')
     }
 
     options {
@@ -96,6 +101,7 @@ pipeline {
                     }
                 }
                 runSh 'node --version && npm --version'
+                echo "Branch: ${env.GIT_BRANCH ?: env.BRANCH_NAME}  Commit: ${env.GIT_COMMIT}"
             }
         }
 
@@ -167,10 +173,45 @@ pipeline {
                 always  { runSh "docker compose -p ${env.SMOKE_PROJECT} down -v" }
             }
         }
+
+        // CD: after every check above has passed on dev-main, update the running
+        // ResideFix on this agent to the images just built. Data is kept: the database
+        // lives in the "residefix_mongo_data" volume, and this stage never uses `down -v`.
+        stage('Deploy') {
+            when {
+                allOf {
+                    environment name: 'HAS_DOCKER', value: 'true'
+                    anyOf {
+                        // GIT_BRANCH is "origin/dev-main" in a Pipeline job,
+                        // BRANCH_NAME is "dev-main" in a Multibranch job.
+                        expression { env.GIT_BRANCH == 'origin/dev-main' || env.BRANCH_NAME == 'dev-main' }
+                        expression { return params.FORCE_DEPLOY }
+                    }
+                }
+            }
+            environment {
+                DEPLOY_PROJECT = 'residefix'
+                RESIDEFIX_PORT = "${params.DEPLOY_PORT ?: '8081'}"
+            }
+            steps {
+                echo "Deploying commit ${env.GIT_COMMIT} (${env.GIT_BRANCH}) to http://localhost:${env.RESIDEFIX_PORT}"
+                // Recreates only containers whose image changed; MongoDB keeps running.
+                runSh "docker compose -p ${env.DEPLOY_PROJECT} up -d --remove-orphans --wait --wait-timeout 180"
+                runSh "docker compose -p ${env.DEPLOY_PROJECT} ps"
+                httpCheck "http://localhost:${env.RESIDEFIX_PORT}/"
+                httpCheck "http://localhost:${env.RESIDEFIX_PORT}/api/health/ready"
+            }
+            post {
+                success {
+                    echo "ResideFix is live on http://localhost:${env.RESIDEFIX_PORT} (other lab PCs: http://<lab-pc-ip>:${env.RESIDEFIX_PORT})"
+                }
+                failure { runSh "docker compose -p ${env.DEPLOY_PROJECT} logs --tail 100" }
+            }
+        }
     }
 
     post {
-        success { echo 'ResideFix CI passed.' }
-        failure { echo 'ResideFix CI failed. See the stage logs above.' }
+        success { echo 'ResideFix CI/CD passed.' }
+        failure { echo 'ResideFix CI/CD failed. See the stage logs above.' }
     }
 }

@@ -1,30 +1,30 @@
-# Jenkins CI on the lab PC
+# Jenkins CI/CD on the lab PC
 
-The [`Jenkinsfile`](../Jenkinsfile) in the repository root defines the CI pipeline. It runs on
-the lab PC's existing Jenkins (<http://localhost:8080>) and is built for a **locked-down PC**:
+The [`Jenkinsfile`](../Jenkinsfile) in the repository root defines the CI/CD pipeline. It runs
+on the lab PC's existing Jenkins (<http://localhost:8080>) and is built for a **locked-down PC**:
 no `sudo`, no software installs and no extra Jenkins plugins are needed.
 
 ```text
 git push ──► GitHub ◄── checks every minute ── Jenkins on the lab PC (http://localhost:8080)
                                                  │
-   Tools ─► Install ─► Test ───────────────► Docker build ─► Smoke test
-   Node     npm ci     backend + frontend      (only if the Jenkins user can use Docker)
+   Tools ─► Install ─► Test ─────────────► Docker build ─► Smoke test ─► Deploy
+   Node     npm ci     backend + frontend    (only if the Jenkins user    (dev-main only,
+                                              can use Docker)              port 8081)
 ```
 
 | Stage | What it does |
 |-------|--------------|
-| Tools | Uses the PC's Node.js if it is v22 or newer. Otherwise downloads Node 24 into the Jenkins user's home folder (`~/.cache/residefix-ci`) on the first build and reuses it. Checks whether Docker is usable. |
+| Tools | Uses the PC's Node.js if it is v22 or newer. Otherwise downloads Node 24 into the Jenkins user's home folder (`~/.cache/residefix-ci`) on the first build and reuses it. Checks whether Docker is usable, and prints the branch and commit. |
 | Install | `npm ci` in `backend` and `frontend` (in parallel) |
 | Test | Backend: `npm test` (with a throwaway MongoDB on port 27027 when Docker is usable). Frontend: `npm run lint`, `npm test`, `npm run build` (the `dist` folder is saved with the build) |
 | Docker build | `docker compose build` — **skipped** if Docker is not usable |
 | Smoke test | Starts the full stack as project `residefix-ci` on port **18080**, checks `/`, `/dashboard` and `/api/health/ready`, then removes it — **skipped** if Docker is not usable |
+| Deploy | **Only on `dev-main`**, after everything above passed: `docker compose -p residefix up -d --wait` on port **8081** with the images just built, then checks `/` and `/api/health/ready`. Only containers whose image changed are recreated. **The database is kept** (volume `residefix_mongo_data`; the pipeline never runs `down -v`). |
 
 Without Docker the build is still green: the 3 backend API tests that need MongoDB show as
-*skipped*, and the two Docker stages show as *skipped*. The other 12 backend tests and all
-frontend checks run normally.
+*skipped*, and the Docker build, Smoke test and Deploy stages show as *skipped*.
 
-The pipeline does not deploy anything, and it never touches port 8080 (Jenkins) or a running
-ResideFix stack.
+On any other branch the pipeline is CI only: Deploy shows as *skipped*.
 
 ---
 
@@ -34,19 +34,20 @@ Only things a normal lab setup already has:
 
 - Jenkins running (<http://localhost:8080>) with the standard **Pipeline** and **Git** plugins
   (installed by *Install suggested plugins*).
+- An agent where the Jenkins user can run Docker (on the lab PC: **`rootless-user-agent`**).
 - Internet access to github.com, nodejs.org and registry.npmjs.org.
 - `tar` and `curl` or `wget` (standard on Ubuntu) — only used if Node is missing.
 
 ## 1. Create the job (once)
 
 1. Open <http://localhost:8080> and log in.
-2. **New Item** → name `residefix` → **Pipeline** → OK.
+2. **New Item** → name `Residefix-Pipeline` → **Pipeline** → OK.
 3. Scroll to **Pipeline**:
    - Definition: **Pipeline script from SCM**
    - SCM: **Git**
    - Repository URL: `https://github.com/thisarasandesh923/Residefix.git`
    - Credentials: none (the repository is public)
-   - Branch Specifier: `*/feature/jenkins-pipeline` for the first test, later `*/dev-main`
+   - Branch Specifier: `*/dev-main`
    - Script Path: `Jenkinsfile`
 4. **Save**.
 
@@ -55,32 +56,47 @@ Only things a normal lab setup already has:
 
 ## 2. Run it
 
-The pipeline runs on the lab's Docker-enabled agent **`rootless-user-agent`** (Jenkins' built-in
-node has no Docker access). To use another agent, run **Build with Parameters** and change
-`AGENT_LABEL` (for example `built-in`; the Docker stages are then skipped).
-
-> After the Jenkinsfile is first used, Jenkins turns **Build Now** into **Build with
-> Parameters**. Just click **Build** — the default agent is already filled in.
-
-1. Click **Build Now**. The first build takes a few minutes (it may download Node and the
-   npm packages).
-2. Click the build number → **Console Output** to watch it.
+1. Click **Build Now** (after the first build it is **Build with Parameters** → **Build**).
+   The first build takes a few minutes (it may download Node, the npm packages and the
+   Docker images).
+2. Click the build number → **Console Output** or **Pipeline Overview** to watch it.
 3. A green build means every stage passed or was skipped on purpose.
+4. After a green `dev-main` build, open <http://localhost:8081> (other lab PCs:
+   `http://<lab-pc-ip>:8081`; find the IP with `hostname -I`).
 
-After this first manual build Jenkins checks GitHub every minute (`pollSCM` in the
-Jenkinsfile) and builds automatically when someone pushes to that branch.
+After the first build Jenkins checks GitHub every minute (`pollSCM` in the Jenkinsfile) and
+builds — and on `dev-main` deploys — automatically when someone pushes or merges a PR.
 
-**Several branches:** if *Multibranch Pipeline* is in the *New Item* list, you can use it
-instead: add a **Git** branch source with the URL above and tick *Periodically if not
-otherwise run* (5 minutes). Jenkins then builds every branch that has a `Jenkinsfile`.
+### Build parameters
+
+| Parameter | Default | Use it to |
+|-----------|---------|-----------|
+| `AGENT_LABEL` | `rootless-user-agent` | Run on another agent, e.g. `built-in` (Docker stages are then skipped) |
+| `DEPLOY_PORT` | `8081` | Publish the deployed site on another port if 8081 is taken (8080 is Jenkins) |
+| `FORCE_DEPLOY` | off | Deploy a build that is **not** from `dev-main`, e.g. to demo a feature branch |
+
+Edit the job's Branch Specifier to build another branch, then use **FORCE_DEPLOY** if that
+branch should be deployed too.
+
+### Managing the deployed site (lab PC terminal)
+
+Run these in the job's workspace (`~/jenkins-agent/workspace/Residefix-Pipeline`):
+
+```bash
+docker compose -p residefix ps              # status of the deployed containers
+docker compose -p residefix logs -f backend # follow API logs
+docker compose -p residefix down            # stop the site, KEEP the data
+```
+
+> ⚠️ Never add `-v` to `down` for the `residefix` project: it deletes every account and complaint.
 
 ## 3. Troubleshooting
 
 | Problem | Fix |
 |---------|-----|
 | `Could not resolve host` / download fails in *Tools* or *Install* | The lab network blocks nodejs.org or the npm registry. Ask whether a proxy is required. |
-
-| Docker stages skipped but you want them | The `jenkins` user must be in the `docker` group (needs an admin): `sudo usermod -aG docker jenkins`, then restart Jenkins. |
-| `port is already allocated` on 18080 or 27027 | A previous build left containers behind: `docker compose -p residefix-ci down -v` and `docker compose -p residefix-ci-mongo down -v`. |
-| Builds never start by themselves | Run **Build Now** once (the polling is registered by the first build), and check the lab PC can reach github.com. |
-| Want to run ResideFix itself on the lab PC | Jenkins uses 8080, so start ResideFix on another port: `RESIDEFIX_PORT=8081 docker compose up -d --build`. |
+| Docker stages and Deploy skipped but you want them | The build ran on an agent without Docker. Check `AGENT_LABEL` is `rootless-user-agent` and that the agent is online (*Manage Jenkins → Nodes*). |
+| Deploy skipped on `dev-main` | The console's *Tools* stage prints `Branch: …`; it must be `origin/dev-main`. Check the job's Branch Specifier. |
+| Deploy fails with `port is already allocated` | Something else uses 8081 (`docker ps`). Stop it, or build with another `DEPLOY_PORT`. |
+| `port is already allocated` on 18080 or 27027 | A previous build left containers behind: `docker compose -p residefix-ci down -v` and `docker compose -p residefix-ci-mongo down -v` (throwaway CI projects, safe to delete). |
+| Builds never start by themselves | Run **Build** once (the polling is registered by the first build), and check the lab PC can reach github.com. |
