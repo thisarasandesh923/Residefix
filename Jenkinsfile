@@ -2,9 +2,10 @@
 //
 // Every branch: backend tests, frontend lint/test/build, and (when Docker is usable)
 // a Docker image build plus a full-stack smoke test on a separate port.
-// dev-main only: the Deploy stage then updates the running ResideFix on port 8081.
+// dev-main only: push the images to Docker Hub (if the dockerhub-creds credential exists),
+// then the Deploy stage updates the running ResideFix on port 8081 from those images.
 //
-// Made for a locked-down lab PC: it needs NO sudo and NO extra Jenkins plugins.
+// Made for a locked-down lab PC: no sudo, only the standard "suggested plugins" set.
 //   - Node.js: uses the PC's node if it is v22+, otherwise downloads Node into the
 //     Jenkins user's home folder (~/.cache/residefix-ci) once and reuses it.
 //   - Docker:  if the Jenkins user cannot run Docker, the Docker stages are skipped
@@ -35,7 +36,9 @@ pipeline {
         string(name: 'DEPLOY_PORT', defaultValue: '8081',
                description: 'Port for the deployed ResideFix (8080 is Jenkins itself)')
         booleanParam(name: 'FORCE_DEPLOY', defaultValue: false,
-                     description: 'Also deploy when the build is not from dev-main')
+                     description: 'Also push to Docker Hub and deploy when the build is not from dev-main')
+        string(name: 'DOCKERHUB_CREDENTIALS', defaultValue: 'dockerhub-creds',
+               description: 'ID of the Jenkins "Username with password" credential holding the Docker Hub username and access token')
     }
 
     options {
@@ -98,6 +101,22 @@ pipeline {
                         runSh 'docker compose version'
                     } else {
                         echo 'Docker is not usable by the Jenkins user: Docker stages will be skipped and MongoDB API tests will report as skipped.'
+                    }
+
+                    // Docker Hub is optional: without the credential the push is skipped and
+                    // Deploy uses the images built on this agent.
+                    env.HAS_DOCKERHUB = 'false'
+                    if (env.HAS_DOCKER == 'true') {
+                        try {
+                            withCredentials([usernamePassword(credentialsId: params.DOCKERHUB_CREDENTIALS ?: 'dockerhub-creds',
+                                                              usernameVariable: 'DH_USER', passwordVariable: 'DH_TOKEN')]) {
+                                env.DOCKERHUB_USER = sh(returnStdout: true, script: 'printf %s "$DH_USER"').trim()
+                            }
+                            env.HAS_DOCKERHUB = 'true'
+                            echo "Docker Hub: images will be pushed as ${env.DOCKERHUB_USER}/residefix-backend and ${env.DOCKERHUB_USER}/residefix-frontend"
+                        } catch (err) {
+                            echo "Docker Hub credential '${params.DOCKERHUB_CREDENTIALS ?: 'dockerhub-creds'}' not found: the Docker Hub push will be skipped (see docs/JENKINS.md)."
+                        }
                     }
                 }
                 runSh 'node --version && npm --version'
@@ -174,16 +193,55 @@ pipeline {
             }
         }
 
+        // Publish the tested images to Docker Hub as <user>/residefix-backend and
+        // <user>/residefix-frontend, tagged latest, the build number and the short commit.
+        stage('Push to Docker Hub') {
+            when {
+                allOf {
+                    environment name: 'HAS_DOCKERHUB', value: 'true'
+                    anyOf {
+                        // GIT_BRANCH is "origin/dev-main" in a Pipeline job,
+                        // BRANCH_NAME is "dev-main" in a Multibranch job.
+                        expression { env.GIT_BRANCH == 'origin/dev-main' || env.BRANCH_NAME == 'dev-main' }
+                        expression { return params.FORCE_DEPLOY }
+                    }
+                }
+            }
+            steps {
+                withCredentials([usernamePassword(credentialsId: params.DOCKERHUB_CREDENTIALS ?: 'dockerhub-creds',
+                                                  usernameVariable: 'DH_USER', passwordVariable: 'DH_TOKEN')]) {
+                    // Single quotes: the shell, not Groovy, expands the secrets, so they never
+                    // appear in the build script or the log.
+                    sh '''
+                        set -e
+                        printf '%s' "$DH_TOKEN" | docker login -u "$DH_USER" --password-stdin
+                        SHORT_SHA=$(printf '%s' "$GIT_COMMIT" | cut -c1-7)
+                        for svc in backend frontend; do
+                          for tag in latest "$BUILD_NUMBER" "$SHORT_SHA"; do
+                            docker tag "residefix/$svc:latest" "$DH_USER/residefix-$svc:$tag"
+                            docker push "$DH_USER/residefix-$svc:$tag"
+                            # Remove the local tag again so Deploy has to pull it from Docker Hub.
+                            docker image rm "$DH_USER/residefix-$svc:$tag" >/dev/null
+                          done
+                        done
+                        echo "Pushed to https://hub.docker.com/u/$DH_USER"
+                    '''
+                }
+            }
+            post {
+                always { sh 'docker logout >/dev/null 2>&1 || true' }
+            }
+        }
+
         // CD: after every check above has passed on dev-main, update the running
-        // ResideFix on this agent to the images just built. Data is kept: the database
+        // ResideFix on this agent. With Docker Hub set up it pulls the images just pushed;
+        // otherwise it uses the images built on this agent. Data is kept: the database
         // lives in the "residefix_mongo_data" volume, and this stage never uses `down -v`.
         stage('Deploy') {
             when {
                 allOf {
                     environment name: 'HAS_DOCKER', value: 'true'
                     anyOf {
-                        // GIT_BRANCH is "origin/dev-main" in a Pipeline job,
-                        // BRANCH_NAME is "dev-main" in a Multibranch job.
                         expression { env.GIT_BRANCH == 'origin/dev-main' || env.BRANCH_NAME == 'dev-main' }
                         expression { return params.FORCE_DEPLOY }
                     }
@@ -194,9 +252,19 @@ pipeline {
                 RESIDEFIX_PORT = "${params.DEPLOY_PORT ?: '8081'}"
             }
             steps {
+                script {
+                    if (env.HAS_DOCKERHUB == 'true') {
+                        env.BACKEND_IMAGE  = "${env.DOCKERHUB_USER}/residefix-backend:${env.BUILD_NUMBER}"
+                        env.FRONTEND_IMAGE = "${env.DOCKERHUB_USER}/residefix-frontend:${env.BUILD_NUMBER}"
+                        echo "Deploying from Docker Hub: ${env.BACKEND_IMAGE}, ${env.FRONTEND_IMAGE}"
+                        runSh "docker compose -p ${env.DEPLOY_PROJECT} pull backend frontend"
+                    } else {
+                        echo 'Deploying the images built on this agent (Docker Hub not set up).'
+                    }
+                }
                 echo "Deploying commit ${env.GIT_COMMIT} (${env.GIT_BRANCH}) to http://localhost:${env.RESIDEFIX_PORT}"
                 // Recreates only containers whose image changed; MongoDB keeps running.
-                runSh "docker compose -p ${env.DEPLOY_PROJECT} up -d --remove-orphans --wait --wait-timeout 180"
+                runSh "docker compose -p ${env.DEPLOY_PROJECT} up -d --no-build --remove-orphans --wait --wait-timeout 180"
                 runSh "docker compose -p ${env.DEPLOY_PROJECT} ps"
                 httpCheck "http://localhost:${env.RESIDEFIX_PORT}/"
                 httpCheck "http://localhost:${env.RESIDEFIX_PORT}/api/health/ready"

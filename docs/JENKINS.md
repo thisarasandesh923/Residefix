@@ -2,14 +2,15 @@
 
 The [`Jenkinsfile`](../Jenkinsfile) in the repository root defines the CI/CD pipeline. It runs
 on the lab PC's existing Jenkins (<http://localhost:8080>) and is built for a **locked-down PC**:
-no `sudo`, no software installs and no extra Jenkins plugins are needed.
+no `sudo`, no software installs and only the standard *Install suggested plugins* set.
 
 ```text
 git push ──► GitHub ◄── checks every minute ── Jenkins on the lab PC (http://localhost:8080)
                                                  │
-   Tools ─► Install ─► Test ─────────────► Docker build ─► Smoke test ─► Deploy
-   Node     npm ci     backend + frontend    (only if the Jenkins user    (dev-main only,
-                                              can use Docker)              port 8081)
+   Tools ─► Install ─► Test ───► Docker build ─► Smoke test ─► Push to Docker Hub ─► Deploy
+   Node     npm ci     backend     (only if the Jenkins          (dev-main only)       (dev-main only,
+                       + frontend   user can use Docker)                                pulls from Docker Hub,
+                                                                                        port 8081)
 ```
 
 | Stage | What it does |
@@ -19,12 +20,13 @@ git push ──► GitHub ◄── checks every minute ── Jenkins on the la
 | Test | Backend: `npm test` (with a throwaway MongoDB on port 27027 when Docker is usable). Frontend: `npm run lint`, `npm test`, `npm run build` (the `dist` folder is saved with the build) |
 | Docker build | `docker compose build` — **skipped** if Docker is not usable |
 | Smoke test | Starts the full stack as project `residefix-ci` on port **18080**, checks `/`, `/dashboard` and `/api/health/ready`, then removes it — **skipped** if Docker is not usable |
-| Deploy | **Only on `dev-main`**, after everything above passed: `docker compose -p residefix up -d --wait` on port **8081** with the images just built, then checks `/` and `/api/health/ready`. Only containers whose image changed are recreated. **The database is kept** (volume `residefix_mongo_data`; the pipeline never runs `down -v`). |
+| Push to Docker Hub | **Only on `dev-main`**, and only if the Jenkins credential `dockerhub-creds` exists (section 3): logs in with the access token, pushes `<user>/residefix-backend` and `<user>/residefix-frontend` tagged `latest`, the build number and the short commit ID, then logs out. Without the credential it is *skipped*. |
+| Deploy | **Only on `dev-main`**, after everything above passed: pulls the images just pushed **from Docker Hub** (or, without Docker Hub, uses the images built on the agent), then `docker compose -p residefix up -d --wait` on port **8081**, then checks `/` and `/api/health/ready`. Only containers whose image changed are recreated. **The database is kept** (volume `residefix_mongo_data`; the pipeline never runs `down -v`). |
 
 Without Docker the build is still green: the 3 backend API tests that need MongoDB show as
 *skipped*, and the Docker build, Smoke test and Deploy stages show as *skipped*.
 
-On any other branch the pipeline is CI only: Deploy shows as *skipped*.
+On any other branch the pipeline is CI only: Push to Docker Hub and Deploy show as *skipped*.
 
 ---
 
@@ -73,7 +75,8 @@ builds — and on `dev-main` deploys — automatically when someone pushes or me
 |-----------|---------|-----------|
 | `AGENT_LABEL` | `rootless-user-agent` | Run on another agent, e.g. `built-in` (Docker stages are then skipped) |
 | `DEPLOY_PORT` | `8081` | Publish the deployed site on another port if 8081 is taken (8080 is Jenkins) |
-| `FORCE_DEPLOY` | off | Deploy a build that is **not** from `dev-main`, e.g. to demo a feature branch |
+| `FORCE_DEPLOY` | off | Push and deploy a build that is **not** from `dev-main`, e.g. to demo a feature branch |
+| `DOCKERHUB_CREDENTIALS` | `dockerhub-creds` | Use a Docker Hub credential with another ID |
 
 Edit the job's Branch Specifier to build another branch, then use **FORCE_DEPLOY** if that
 branch should be deployed too.
@@ -90,7 +93,33 @@ docker compose -p residefix down            # stop the site, KEEP the data
 
 > ⚠️ Never add `-v` to `down` for the `residefix` project: it deletes every account and complaint.
 
-## 3. Troubleshooting
+## 3. Docker Hub (once)
+
+The pipeline pushes to the Docker Hub account whose username and access token are stored in
+Jenkins. Nothing about the account is written in the repository.
+
+1. Sign in at <https://hub.docker.com> with the account that should own the images.
+2. **Account settings → Personal access tokens → Generate new token**, access **Read & Write**.
+   Copy the token (it is shown only once). Use the token, not the account password.
+3. In Jenkins: **Manage Jenkins → Credentials → System → Global credentials → Add Credentials**
+   - Kind: **Username with password**
+   - Username: the Docker Hub username
+   - Password: the access token
+   - ID: `dockerhub-creds`
+4. **Create**. The next `dev-main` build shows *Docker Hub: images will be pushed as …* in
+   the Tools stage and runs **Push to Docker Hub**.
+
+The images then appear at `https://hub.docker.com/r/<user>/residefix-backend` and
+`…/residefix-frontend`. Anyone can run a pushed version with the repository's `compose.yaml`:
+
+```bash
+BACKEND_IMAGE=<user>/residefix-backend:latest FRONTEND_IMAGE=<user>/residefix-frontend:latest docker compose up -d --no-build
+```
+
+> Never put the token in the Jenkinsfile, the repository or a chat message. Jenkins stores it
+> encrypted and shows it as `****` in build logs.
+
+## 4. Troubleshooting
 
 | Problem | Fix |
 |---------|-----|
@@ -99,4 +128,6 @@ docker compose -p residefix down            # stop the site, KEEP the data
 | Deploy skipped on `dev-main` | The console's *Tools* stage prints `Branch: …`; it must be `origin/dev-main`. Check the job's Branch Specifier. |
 | Deploy fails with `port is already allocated` | Something else uses 8081 (`docker ps`). Stop it, or build with another `DEPLOY_PORT`. |
 | `port is already allocated` on 18080 or 27027 | A previous build left containers behind: `docker compose -p residefix-ci down -v` and `docker compose -p residefix-ci-mongo down -v` (throwaway CI projects, safe to delete). |
+| *Push to Docker Hub* skipped on `dev-main` | The Tools stage says the credential was not found: add `dockerhub-creds` (section 3), or check the ID matches `DOCKERHUB_CREDENTIALS`. |
+| `unauthorized: incorrect username or password` / `denied: requested access to the resource is denied` | The token is wrong, expired or **Read-only**. Generate a Read & Write token and update the credential. |
 | Builds never start by themselves | Run **Build** once (the polling is registered by the first build), and check the lab PC can reach github.com. |
