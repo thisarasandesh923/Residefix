@@ -7,10 +7,9 @@ no `sudo`, no software installs and only the standard *Install suggested plugins
 ```text
 git push ──► GitHub ◄── checks every minute ── Jenkins on the lab PC (http://localhost:8080)
                                                  │
-   Tools ─► Install ─► Test ───► Docker build ─► Smoke test ─► Push to Docker Hub ─► Deploy
-   Node     npm ci     backend     (only if the Jenkins          (dev-main only)       (dev-main only,
-                       + frontend   user can use Docker)                                pulls from Docker Hub,
-                                                                                        port 8081)
+   Tools ─► Install ─► Test ───► Docker build ─► Smoke test ─► Push to Docker Hub ─► Deploy ─► Deploy to Azure
+   Node     npm ci     backend     (only if the Jenkins          (dev-main only)       (lab PC,   (Azure VM,
+                       + frontend   user can use Docker)                                port 8081) port 80)
 ```
 
 | Stage | What it does |
@@ -22,6 +21,7 @@ git push ──► GitHub ◄── checks every minute ── Jenkins on the la
 | Smoke test | Starts the full stack as project `residefix-ci` on port **18080**, checks `/`, `/dashboard` and `/api/health/ready`, then removes it — **skipped** if Docker is not usable |
 | Push to Docker Hub | **Only on `dev-main`**, and only if the Jenkins credential `dockerhub-creds` exists (section 3): logs in with the access token, pushes `<user>/residefix-backend` and `<user>/residefix-frontend` tagged `latest`, the build number and the short commit ID, then logs out. Without the credential it is *skipped*. |
 | Deploy | **Only on `dev-main`**, after everything above passed: pulls the images just pushed **from Docker Hub** (or, without Docker Hub, uses the images built on the agent), then `docker compose -p residefix up -d --wait` on port **8081**, then checks `/` and `/api/health/ready`. Only containers whose image changed are recreated. **The database is kept** (volume `residefix_mongo_data`; the pipeline never runs `down -v`). |
+| Deploy to Azure | **Only on `dev-main`**, after Docker Hub, and only when `AZURE_HOST` is set (section 4): copies `compose.yaml` to the Azure VM over SSH, pulls the same Docker Hub images there and runs them on port **80**, then checks the public site from the lab PC. The VM's database is kept the same way. |
 
 Without Docker the build is still green: the 3 backend API tests that need MongoDB show as
 *skipped*, and the Docker build, Smoke test and Deploy stages show as *skipped*.
@@ -77,6 +77,8 @@ builds — and on `dev-main` deploys — automatically when someone pushes or me
 | `DEPLOY_PORT` | `8081` | Publish the deployed site on another port if 8081 is taken (8080 is Jenkins) |
 | `FORCE_DEPLOY` | off | Push and deploy a build that is **not** from `dev-main`, e.g. to demo a feature branch |
 | `DOCKERHUB_CREDENTIALS` | `dockerhub-creds` | Use a Docker Hub credential with another ID |
+| `AZURE_HOST` | empty | Public IP or DNS name of the Azure VM; empty skips *Deploy to Azure* |
+| `AZURE_SSH_CREDENTIALS` | `azure-vm-ssh` | Use an SSH credential with another ID |
 
 Edit the job's Branch Specifier to build another branch, then use **FORCE_DEPLOY** if that
 branch should be deployed too.
@@ -119,7 +121,37 @@ BACKEND_IMAGE=<user>/residefix-backend:latest FRONTEND_IMAGE=<user>/residefix-fr
 > Never put the token in the Jenkinsfile, the repository or a chat message. Jenkins stores it
 > encrypted and shows it as `****` in build logs.
 
-## 4. Troubleshooting
+## 4. Azure VM (once)
+
+The public copy of ResideFix runs on an Azure VM (Ubuntu 24.04, size B2ats_v2) with the same
+`compose.yaml`, pulling the images Jenkins pushed to Docker Hub. Jenkins on the lab PC deploys to
+it over SSH, so the VM needs nothing from GitHub.
+
+1. **SSH key (lab PC, as the user Jenkins' agent runs as):**
+   `ssh-keygen -t ed25519 -f ~/.ssh/residefix_azure -N "" -C "jenkins-residefix"`.
+   Only the `.pub` file is given to Azure; the private key stays on the lab PC and in Jenkins.
+2. **Create the VM** in the Azure portal: image *Ubuntu Server 24.04 LTS*, authentication
+   *SSH public key* → *Use existing public key* (paste `~/.ssh/residefix_azure.pub`), username
+   `azureuser`, inbound ports **HTTP (80)** and **SSH (22)**. Azure for Students only allows a few
+   regions (see *Policy → Assignments → Allowed resource deployment regions*).
+3. **Prepare the VM once:** Azure portal → the VM → *Operations → Run command → RunShellScript*,
+   paste [`scripts/azure-vm-setup.sh`](../scripts/azure-vm-setup.sh) and run it. It installs Docker
+   and Compose, adds 2 GB of swap and creates `~/residefix`. It is safe to run again.
+4. **Check SSH from the lab PC:** `ssh -i ~/.ssh/residefix_azure azureuser@<vm-ip> docker ps`
+   must print an (empty) container list.
+5. **Jenkins credential:** *Manage Jenkins → Credentials → System → Global credentials → Add
+   Credentials* → Kind **SSH Username with private key**, ID `azure-vm-ssh`, Username `azureuser`,
+   Private key → *Enter directly* → paste the output of `cat ~/.ssh/residefix_azure`.
+6. **Build with Parameters** with `AZURE_HOST` set to the VM's IP or DNS name. The next green
+   `dev-main` build prints *ResideFix is live on Azure: http://…*.
+
+On the VM, `cd ~/residefix && docker compose -p residefix ps` shows the containers; the deployed
+image tags are in `~/residefix/.env`. **Stop** the VM in the portal when it is not needed (a
+stopped, deallocated VM is not charged for compute) and delete its resource group after the module.
+
+> Never paste the private key into the repository or a chat message. Jenkins stores it encrypted.
+
+## 5. Troubleshooting
 
 | Problem | Fix |
 |---------|-----|
@@ -130,4 +162,8 @@ BACKEND_IMAGE=<user>/residefix-backend:latest FRONTEND_IMAGE=<user>/residefix-fr
 | `port is already allocated` on 18080 or 27027 | A previous build left containers behind: `docker compose -p residefix-ci down -v` and `docker compose -p residefix-ci-mongo down -v` (throwaway CI projects, safe to delete). |
 | *Push to Docker Hub* skipped on `dev-main` | The Tools stage says the credential was not found: add `dockerhub-creds` (section 3), or check the ID matches `DOCKERHUB_CREDENTIALS`. |
 | `unauthorized: incorrect username or password` / `denied: requested access to the resource is denied` | The token is wrong, expired or **Read-only**. Generate a Read & Write token and update the credential. |
+| *Deploy to Azure* skipped | `AZURE_HOST` is empty, the build is not on `dev-main`, or Docker Hub was skipped. |
+| `Permission denied (publickey)` in *Deploy to Azure* | The `azure-vm-ssh` credential does not hold the private key that matches the public key given to the VM, or the username is not `azureuser`. |
+| `Connection timed out` in *Deploy to Azure* | The VM is stopped, or port 22 is closed in its network security group, or the lab network blocks outgoing SSH. |
+| `permission denied … docker.sock` on the VM | `scripts/azure-vm-setup.sh` was not run (it adds `azureuser` to the `docker` group). |
 | Builds never start by themselves | Run **Build** once (the polling is registered by the first build), and check the lab PC can reach github.com. |
