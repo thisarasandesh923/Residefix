@@ -113,7 +113,7 @@ The images then appear at `https://hub.docker.com/r/<user>/residefix-backend` an
 `…/residefix-frontend`. Anyone can run a pushed version with the repository's `compose.yaml`:
 
 ```bash
-BACKEND_IMAGE=<user>/residefix-backend:latest FRONTEND_IMAGE=<user>/residefix-frontend:latest   docker compose up -d --no-build
+BACKEND_IMAGE=<user>/residefix-backend:latest FRONTEND_IMAGE=<user>/residefix-frontend:latest docker compose up -d --no-build
 ```
 
 > Never put the token in the Jenkinsfile, the repository or a chat message. Jenkins stores it
