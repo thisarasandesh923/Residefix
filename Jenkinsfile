@@ -39,6 +39,11 @@ pipeline {
                      description: 'Also push to Docker Hub and deploy when the build is not from dev-main')
         string(name: 'DOCKERHUB_CREDENTIALS', defaultValue: 'dockerhub-creds',
                description: 'ID of the Jenkins "Username with password" credential holding the Docker Hub username and access token')
+        // Automatic (polled) builds use these defaults, so the VM's DNS name is the default.
+        string(name: 'AZURE_HOST', defaultValue: 'residefix.indiasouthcentral.cloudapp.azure.com',
+               description: 'Public IP or DNS name of the Azure VM to deploy to after Docker Hub (empty = skip Deploy to Azure)')
+        string(name: 'AZURE_SSH_CREDENTIALS', defaultValue: 'azure-vm-ssh',
+               description: 'ID of the Jenkins "SSH Username with private key" credential for the Azure VM')
     }
 
     options {
@@ -274,6 +279,57 @@ pipeline {
                     echo "ResideFix is live on http://localhost:${env.RESIDEFIX_PORT} (other lab PCs: http://<lab-pc-ip>:${env.RESIDEFIX_PORT})"
                 }
                 failure { runSh "docker compose -p ${env.DEPLOY_PROJECT} logs --tail 100" }
+            }
+        }
+
+        // CD to the cloud: the Azure VM (prepared once with scripts/azure-vm-setup.sh) runs
+        // the same compose.yaml with the images just pushed to Docker Hub, on port 80.
+        // Jenkins reaches it over SSH with the key in the AZURE_SSH_CREDENTIALS credential.
+        // Data is kept in the VM's Docker volumes; this stage never uses `down -v`.
+        stage('Deploy to Azure') {
+            when {
+                allOf {
+                    environment name: 'HAS_DOCKERHUB', value: 'true'
+                    expression { return params.AZURE_HOST?.trim() as boolean }
+                    anyOf {
+                        expression { env.GIT_BRANCH == 'origin/dev-main' || env.BRANCH_NAME == 'dev-main' }
+                        expression { return params.FORCE_DEPLOY }
+                    }
+                }
+            }
+            environment {
+                AZURE_HOST     = "${params.AZURE_HOST?.trim()}"
+                BACKEND_IMAGE  = "${env.DOCKERHUB_USER}/residefix-backend:${env.BUILD_NUMBER}"
+                FRONTEND_IMAGE = "${env.DOCKERHUB_USER}/residefix-frontend:${env.BUILD_NUMBER}"
+            }
+            steps {
+                withCredentials([sshUserPrivateKey(credentialsId: params.AZURE_SSH_CREDENTIALS ?: 'azure-vm-ssh',
+                                                   keyFileVariable: 'SSH_KEY', usernameVariable: 'SSH_USER')]) {
+                    // The unquoted heredoc expands the image names here; the VM runs the rest.
+                    sh '''
+                        set -e
+                        mkdir -p "$HOME/.ssh"
+                        SSH_OPTS="-i $SSH_KEY -o BatchMode=yes -o ConnectTimeout=20 -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=$HOME/.ssh/residefix_azure_known_hosts"
+                        echo "Deploying $BACKEND_IMAGE and $FRONTEND_IMAGE to $SSH_USER@$AZURE_HOST"
+                        scp $SSH_OPTS compose.yaml "$SSH_USER@$AZURE_HOST:residefix/compose.yaml"
+                        ssh $SSH_OPTS "$SSH_USER@$AZURE_HOST" bash -s <<EOF
+set -e
+cd ~/residefix
+printf 'BACKEND_IMAGE=%s\\nFRONTEND_IMAGE=%s\\nRESIDEFIX_PORT=80\\n' "$BACKEND_IMAGE" "$FRONTEND_IMAGE" > .env
+docker compose -p residefix pull backend frontend
+docker compose -p residefix up -d --no-build --remove-orphans --wait --wait-timeout 300
+docker compose -p residefix ps
+curl -fsS -o /dev/null -w '%{http_code} /api/health/ready on the VM\\n' http://localhost/api/health/ready
+docker image prune -f >/dev/null
+EOF
+                    '''
+                }
+                // Checked from the lab PC too, so this proves the site is reachable from outside Azure.
+                httpCheck "http://${env.AZURE_HOST}/"
+                httpCheck "http://${env.AZURE_HOST}/api/health/ready"
+            }
+            post {
+                success { echo "ResideFix is live on Azure: http://${env.AZURE_HOST}" }
             }
         }
     }
