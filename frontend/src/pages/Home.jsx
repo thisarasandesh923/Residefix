@@ -43,7 +43,7 @@ export default function Home() {
       </section>
 
       <footer className="home-footer">
-        <p>&copy; 2026 ResideFix &#8212; DevOps Engineering Module Project &#183; Built, tested and deployed automatically by Jenkins CI/CD</p>
+        <p>&copy; 2026 ResideFix &#8212; DevOps Engineering Module Project &#183; Built, tested, published to Docker Hub and deployed automatically by Jenkins CI/CD</p>
       </footer>
     </div>
   );
