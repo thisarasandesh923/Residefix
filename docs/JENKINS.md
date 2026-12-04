@@ -21,7 +21,7 @@ git push ──► GitHub ◄── checks every minute ── Jenkins on the la
 | Smoke test | Starts the full stack as project `residefix-ci` on port **18080**, checks `/`, `/dashboard` and `/api/health/ready`, then removes it — **skipped** if Docker is not usable |
 | Push to Docker Hub | **Only on `dev-main`**, and only if the Jenkins credential `dockerhub-creds` exists (section 3): logs in with the access token, pushes `<user>/residefix-backend` and `<user>/residefix-frontend` tagged `latest`, the build number and the short commit ID, then logs out. Without the credential it is *skipped*. |
 | Deploy | **Only on `dev-main`**, after everything above passed: pulls the images just pushed **from Docker Hub** (or, without Docker Hub, uses the images built on the agent), then `docker compose -p residefix up -d --wait` on port **8081**, then checks `/` and `/api/health/ready`. Only containers whose image changed are recreated. **The database is kept** (volume `residefix_mongo_data`; the pipeline never runs `down -v`). |
-| Deploy to Azure | **Only on `dev-main`**, after Docker Hub, and only when `AZURE_HOST` is set (section 4): copies `compose.yaml` to the Azure VM over SSH, pulls the same Docker Hub images there and runs them on port **80**, then checks the public site from the lab PC. The VM's database is kept the same way. |
+| Deploy to Azure | **Only on `dev-main`**, after Docker Hub, and only when `AZURE_HOST` is not empty (section 4): copies `compose.yaml` to the Azure VM over SSH, pulls the same Docker Hub images there and runs them on port **80**, then checks the public site from the lab PC. The VM's database is kept the same way. |
 
 Without Docker the build is still green: the 3 backend API tests that need MongoDB show as
 *skipped*, and the Docker build, Smoke test and Deploy stages show as *skipped*.
@@ -77,7 +77,7 @@ builds — and on `dev-main` deploys — automatically when someone pushes or me
 | `DEPLOY_PORT` | `8081` | Publish the deployed site on another port if 8081 is taken (8080 is Jenkins) |
 | `FORCE_DEPLOY` | off | Push and deploy a build that is **not** from `dev-main`, e.g. to demo a feature branch |
 | `DOCKERHUB_CREDENTIALS` | `dockerhub-creds` | Use a Docker Hub credential with another ID |
-| `AZURE_HOST` | empty | Public IP or DNS name of the Azure VM; empty skips *Deploy to Azure* |
+| `AZURE_HOST` | `residefix.indiasouthcentral.cloudapp.azure.com` | Public IP or DNS name of the Azure VM; empty skips *Deploy to Azure* |
 | `AZURE_SSH_CREDENTIALS` | `azure-vm-ssh` | Use an SSH credential with another ID |
 
 Edit the job's Branch Specifier to build another branch, then use **FORCE_DEPLOY** if that
@@ -142,8 +142,8 @@ it over SSH, so the VM needs nothing from GitHub.
 5. **Jenkins credential:** *Manage Jenkins → Credentials → System → Global credentials → Add
    Credentials* → Kind **SSH Username with private key**, ID `azure-vm-ssh`, Username `azureuser`,
    Private key → *Enter directly* → paste the output of `cat ~/.ssh/residefix_azure`.
-6. **Build with Parameters** with `AZURE_HOST` set to the VM's IP or DNS name. The next green
-   `dev-main` build prints *ResideFix is live on Azure: http://…*.
+6. The `AZURE_HOST` default in the Jenkinsfile is the VM's DNS name (set it to yours if you
+   create another VM). The next green `dev-main` build prints *ResideFix is live on Azure: http://…*.
 
 On the VM, `cd ~/residefix && docker compose -p residefix ps` shows the containers; the deployed
 image tags are in `~/residefix/.env`. **Stop** the VM in the portal when it is not needed (a

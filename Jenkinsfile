@@ -39,7 +39,8 @@ pipeline {
                      description: 'Also push to Docker Hub and deploy when the build is not from dev-main')
         string(name: 'DOCKERHUB_CREDENTIALS', defaultValue: 'dockerhub-creds',
                description: 'ID of the Jenkins "Username with password" credential holding the Docker Hub username and access token')
-        string(name: 'AZURE_HOST', defaultValue: '',
+        // Automatic (polled) builds use these defaults, so the VM's DNS name is the default.
+        string(name: 'AZURE_HOST', defaultValue: 'residefix.indiasouthcentral.cloudapp.azure.com',
                description: 'Public IP or DNS name of the Azure VM to deploy to after Docker Hub (empty = skip Deploy to Azure)')
         string(name: 'AZURE_SSH_CREDENTIALS', defaultValue: 'azure-vm-ssh',
                description: 'ID of the Jenkins "SSH Username with private key" credential for the Azure VM')
