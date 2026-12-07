@@ -1,0 +1,90 @@
+# ResideFix: configure the Azure VM that Jenkins deploys to.
+# Same result as scripts/azure-vm-setup.sh: Docker + Compose, 2 GB swap,
+# Docker access for azureuser, and the ~/residefix folder. Safe to run again.
+#
+#   cd infra/ansible && ansible-playbook playbook.yml
+- name: Configure the ResideFix Azure VM
+  hosts: azure
+  become: true
+  vars:
+    app_user: azureuser
+    app_dir: "/home/{{ app_user }}/residefix"
+    swap_file: /swapfile
+    swap_size: 2G
+
+  tasks:
+    - name: Install Docker and Docker Compose (Ubuntu packages)
+      ansible.builtin.apt:
+        name: [docker.io, docker-compose-v2, curl]
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Start Docker now and on boot
+      ansible.builtin.service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Create the swap file
+      ansible.builtin.command: fallocate -l {{ swap_size }} {{ swap_file }}
+      args:
+        creates: "{{ swap_file }}"
+      register: swap_created
+
+    - name: Only root may read the swap file
+      ansible.builtin.file:
+        path: "{{ swap_file }}"
+        mode: "0600"
+
+    - name: Format the swap file
+      ansible.builtin.command: mkswap {{ swap_file }}
+      when: swap_created.changed
+
+    - name: Check which swap is on
+      ansible.builtin.command: swapon --show=NAME --noheadings
+      register: swap_on
+      changed_when: false
+
+    - name: Turn the swap on
+      ansible.builtin.command: swapon {{ swap_file }}
+      when: swap_file not in swap_on.stdout_lines
+
+    - name: Keep the swap after a reboot
+      ansible.builtin.lineinfile:
+        path: /etc/fstab
+        regexp: "^{{ swap_file }} "
+        line: "{{ swap_file }} none swap sw 0 0"
+
+    - name: Let {{ app_user }} run Docker
+      ansible.builtin.user:
+        name: "{{ app_user }}"
+        groups: docker
+        append: true
+
+    # compose.yaml has build: ./backend and ./frontend; the VM never builds,
+    # but the folders must exist for Compose to load the file.
+    - name: Create the app folders Jenkins copies compose.yaml into
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: "{{ app_user }}"
+        group: "{{ app_user }}"
+        mode: "0755"
+      loop:
+        - "{{ app_dir }}"
+        - "{{ app_dir }}/backend"
+        - "{{ app_dir }}/frontend"
+
+    - name: Show versions and memory
+      ansible.builtin.command: "{{ item }}"
+      loop:
+        - docker --version
+        - docker compose version
+        - free -h
+      register: info
+      changed_when: false
+
+    - name: Report
+      ansible.builtin.debug:
+        msg: "{{ info.results | map(attribute='stdout') | list }}"
