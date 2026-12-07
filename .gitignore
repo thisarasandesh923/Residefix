@@ -20,6 +20,7 @@ coverage/
 *.tfvars
 !*.tfvars.example
 crash.log
+tfplan
 
 # Database backups and exported images
 backups/
