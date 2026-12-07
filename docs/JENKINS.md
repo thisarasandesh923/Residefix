@@ -127,6 +127,16 @@ The public copy of ResideFix runs on an Azure VM (Ubuntu 24.04, size B2ats_v2) w
 `compose.yaml`, pulling the images Jenkins pushed to Docker Hub. Jenkins on the lab PC deploys to
 it over SSH, so the VM needs nothing from GitHub.
 
+### Terraform + Ansible (preferred)
+
+[`infra/README.md`](../infra/README.md) creates the VM with Terraform (from a Windows PC after
+`az login`) and configures it with Ansible (from the lab PC), replacing steps 2 and 3 below. It
+gives the DNS name `residefix-iac.indiasouthcentral.cloudapp.azure.com`; set `AZURE_HOST` to it.
+Steps 1, 4 and 5 still apply. The portal steps and
+[`scripts/azure-vm-setup.sh`](../scripts/azure-vm-setup.sh) are kept as a manual fallback.
+
+### Manual setup (portal)
+
 1. **SSH key (lab PC, as the user Jenkins' agent runs as):**
    `ssh-keygen -t ed25519 -f ~/.ssh/residefix_azure -N "" -C "jenkins-residefix"`.
    Only the `.pub` file is given to Azure; the private key stays on the lab PC and in Jenkins.

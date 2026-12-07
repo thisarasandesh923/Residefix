@@ -13,6 +13,14 @@ coverage/
 *.pem
 *.key
 
+# Terraform: state and tfvars hold secrets and IDs; never commit them
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+crash.log
+
 # Database backups and exported images
 backups/
 *.archive
