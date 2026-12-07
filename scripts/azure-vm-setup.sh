@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Preferred now: infra/ansible/playbook.yml (see infra/README.md); this script is the manual fallback.
 # ResideFix — one-time setup of the Azure VM (Ubuntu 24.04) that Jenkins deploys to.
 #
 # Installs Docker and Docker Compose from Ubuntu's own packages, adds 2 GB of swap
