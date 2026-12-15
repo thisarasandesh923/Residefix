@@ -1,24 +1,30 @@
-# ResideFix: configure the Azure VM that Jenkins deploys to.
-# Same result as scripts/azure-vm-setup.sh: Docker + Compose, 2 GB swap,
-# Docker access for azureuser, and the ~/residefix folder. Safe to run again.
-#
-#   cd infra/ansible && ansible-playbook playbook.yml
-- name: Configure the ResideFix Azure VM
+# ResideFix: set up the Azure VM and run the app on it.
+# 1. install Docker   2. pull our images from Docker Hub   3. run them
+# The CD pipeline (Jenkinsfile.cd) runs this. Safe to run again.
+- name: Deploy ResideFix to the Azure VM
   hosts: azure
   become: true
+  gather_facts: false
   vars:
     app_user: azureuser
     app_dir: "/home/{{ app_user }}/residefix"
     swap_file: /swapfile
     swap_size: 2G
+    dockerhub_user: supeeeeeeee
+    image_tag: latest   # the pipeline passes IMAGE_TAG here
 
   tasks:
+    - name: Wait until the VM has started and accepts SSH
+      ansible.builtin.wait_for_connection:
+        timeout: 300
+
     - name: Install Docker and Docker Compose (Ubuntu packages)
       ansible.builtin.apt:
         name: [docker.io, docker-compose-v2, curl]
         state: present
         update_cache: true
         cache_valid_time: 3600
+        lock_timeout: 300   # a new VM may still be installing updates
 
     - name: Start Docker now and on boot
       ansible.builtin.service:
@@ -64,7 +70,7 @@
 
     # compose.yaml has build: ./backend and ./frontend; the VM never builds,
     # but the folders must exist for Compose to load the file.
-    - name: Create the app folders Jenkins copies compose.yaml into
+    - name: Create the app folders
       ansible.builtin.file:
         path: "{{ item }}"
         state: directory
@@ -76,15 +82,41 @@
         - "{{ app_dir }}/backend"
         - "{{ app_dir }}/frontend"
 
-    - name: Show versions and memory
-      ansible.builtin.command: "{{ item }}"
-      loop:
-        - docker --version
-        - docker compose version
-        - free -h
-      register: info
-      changed_when: false
+    - name: Copy compose.yaml to the VM
+      ansible.builtin.copy:
+        src: ../../compose.yaml
+        dest: "{{ app_dir }}/compose.yaml"
+        owner: "{{ app_user }}"
+        group: "{{ app_user }}"
+        mode: "0644"
 
-    - name: Report
-      ansible.builtin.debug:
-        msg: "{{ info.results | map(attribute='stdout') | list }}"
+    - name: Choose which images to run, on port 80
+      ansible.builtin.copy:
+        dest: "{{ app_dir }}/.env"
+        content: |
+          BACKEND_IMAGE={{ dockerhub_user }}/residefix-backend:{{ image_tag }}
+          FRONTEND_IMAGE={{ dockerhub_user }}/residefix-frontend:{{ image_tag }}
+          RESIDEFIX_PORT=80
+        owner: "{{ app_user }}"
+        group: "{{ app_user }}"
+        mode: "0600"
+
+    - name: Pull the images from Docker Hub
+      ansible.builtin.command:
+        cmd: docker compose pull
+        chdir: "{{ app_dir }}"
+
+    - name: Run the app
+      ansible.builtin.command:
+        cmd: docker compose up -d --no-build --wait --wait-timeout 300
+        chdir: "{{ app_dir }}"
+
+    - name: Check the website from the Jenkins PC
+      ansible.builtin.uri:
+        url: "http://{{ inventory_hostname }}/api/health/ready"
+      delegate_to: localhost
+      become: false
+      register: site
+      until: site.status == 200
+      retries: 10
+      delay: 5

@@ -1,9 +1,13 @@
 // ResideFix CD pipeline (Jenkins job: Residefix-CD)
-// Terraform creates the Azure VM -> Ansible sets it up and runs the app (next step)
+// Terraform creates the Azure VM -> Ansible installs Docker, pulls our images and runs the app
 
 pipeline {
     // The lab agent that has Terraform and Ansible
     agent { label 'rootless-user-agent' }
+
+    parameters {
+        string(name: 'IMAGE_TAG', defaultValue: 'latest', description: 'Images to deploy: latest, or a CI version such as ci-1')
+    }
 
     options {
         skipDefaultCheckout()       // we clone in our own stage below
@@ -15,12 +19,15 @@ pipeline {
         PATH = "${HOME}/bin:${PATH}"
         TF_IN_AUTOMATION = 'true'
 
+        // The very first build has no parameters yet, so fall back to latest
+        IMAGE_TAG = "${params.IMAGE_TAG ?: 'latest'}"
+
         // Azure login for Terraform, from Jenkins credentials (service principal)
-        ARM_CLIENT_ID          = credentials('azure-client-id')
-        ARM_CLIENT_SECRET      = credentials('azure-client-secret')
-        ARM_TENANT_ID          = credentials('azure-tenant-id')
-        ARM_SUBSCRIPTION_ID    = credentials('azure-subscription-id')
-        TF_VAR_subscription_id = credentials('azure-subscription-id')
+        ARM_CLIENT_ID          = credentials('azureclientid')
+        ARM_CLIENT_SECRET      = credentials('azureclientsecret')
+        ARM_TENANT_ID          = credentials('azuretenantid')
+        ARM_SUBSCRIPTION_ID    = credentials('azuresubscriptionid')
+        TF_VAR_subscription_id = credentials('azuresubscriptionid')
     }
 
     stages {
@@ -49,10 +56,21 @@ pipeline {
                 }
             }
         }
+
+        stage('Ansible: deploy app') {
+            steps {
+                dir('infra/ansible') {
+                    // Gives the SSH key of the VM to this command only, as a temporary file
+                    withCredentials([sshUserPrivateKey(credentialsId: 'azure-vm-ssh', keyFileVariable: 'SSH_KEY')]) {
+                        sh 'ansible-playbook playbook.yml -e ansible_ssh_private_key_file="$SSH_KEY" -e image_tag="$IMAGE_TAG"'
+                    }
+                }
+            }
+        }
     }
 
     post {
-        success { echo 'CD passed: the Azure VM exists and is running' }
+        success { echo 'CD passed: open http://residefix-iac.indiasouthcentral.cloudapp.azure.com' }
         failure { echo 'CD failed: open the red stage to see why' }
     }
 }
