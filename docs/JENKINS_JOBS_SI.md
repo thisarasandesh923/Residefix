@@ -8,7 +8,7 @@ CD:  Clone → Terraform (VM එක) → Ansible (Docker install → pull → ru
 | Job | File | Run වෙන්නේ |
 |---|---|---|
 | **Residefix-CI** | [`Jenkinsfile.ci`](../Jenkinsfile.ci) | තනියම. විනාඩියකට සැරයක් GitHub එක බලනවා |
-| **Residefix-CD** | [`Jenkinsfile.cd`](../Jenkinsfile.cd) | අතින්, **Build** click කළාම |
+| **Residefix-CD** | [`Jenkinsfile.cd`](../Jenkinsfile.cd) | තනියම, `Residefix-CI` pass වුණාම. අතිනුත් run කරන්න පුළුවන් |
 
 Lab PC එකේ Jenkins: <http://localhost:8080>. Website: <http://residefix-iac.indiasouthcentral.cloudapp.azure.com>
 
@@ -49,7 +49,7 @@ az ad sp create-for-rbac --name residefix-jenkins --role Contributor --scopes /s
 | Branch Specifier | `*/dev-main` | `*/dev-main` |
 | **Script Path** | `Jenkinsfile.ci` | `Jenkinsfile.cd` |
 
-**Save** → **Build Now**. CI එකේ auto polling එක පටන් ගන්නේ පළවෙනි build එකෙන් පස්සේ.
+**Save** → **Build Now**. Jobs දෙකම මුලින් එක පාරක් අතින් run කරන්න ඕනේ. CI එකේ polling එකයි, CI → CD auto start එකයි වැඩ කරන්නේ ඊට පස්සේ.
 
 පරණ `Residefix-Pipeline` job එක **Disable** කරන්න. නැත්නම් ඒකත් `dev-main` එකේ හැම commit එකක්ම build කරනවා.
 
@@ -71,12 +71,12 @@ Tests සහ lint run වෙන්නේ GitHub Actions වල ([`ci.yml`](../.g
 ## 5. Demo
 
 1. Code එකේ වෙනසක් කරලා push කරන්න → `Residefix-CI` තනියම run වෙනවා.
-2. CI එක green වුණාම `Residefix-CD` → **Build with Parameters** → `IMAGE_TAG` = `latest` → **Build**.
-3. Website එක refresh කරන්න.
+2. CI එක green වුණාම `Residefix-CD` තනියම run වෙලා `latest` images deploy කරනවා.
+3. CD එකත් green වුණාම website එක refresh කරන්න.
 
-**Rollback:** `IMAGE_TAG` එකට පරණ version එකක් දෙන්න, උදාහරණයක් විදිහට `ci-1`.
+**Rollback:** `Residefix-CD` → **Build with Parameters** → `IMAGE_TAG` එකට පරණ version එකක් දෙන්න, උදාහරණයක් විදිහට `ci-1`.
 
-💰 වැඩ ඉවර වුණාම Azure portal → `residefix-iac-vm` → **Stop**. ආයේ CD එක run කළාම on වෙනවා.
+💰 වැඩ ඉවර වුණාම Azure portal → `residefix-iac-vm` → **Stop**. CD එක run වෙන හැම පාරකම (ඒ කියන්නේ CI pass වෙන හැම push එකකින්ම) VM එක ආයේ on වෙනවා.
 
 ## 6. Errors
 

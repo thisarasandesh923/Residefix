@@ -14,6 +14,11 @@ pipeline {
         disableConcurrentBuilds()   // never change the cloud from two builds at once
     }
 
+    triggers {
+        // Start by itself every time the CI job passes
+        upstream(upstreamProjects: 'Residefix-CI', threshold: hudson.model.Result.SUCCESS)
+    }
+
     environment {
         // Also look for tools in the home folder (no sudo on the lab PC)
         PATH = "${HOME}/bin:${PATH}"
