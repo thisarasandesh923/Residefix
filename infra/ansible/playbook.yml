@@ -1,0 +1,122 @@
+# ResideFix: set up the Azure VM and run the app on it.
+# 1. install Docker   2. pull our images from Docker Hub   3. run them
+# The CD pipeline (Jenkinsfile.cd) runs this. Safe to run again.
+- name: Deploy ResideFix to the Azure VM
+  hosts: azure
+  become: true
+  gather_facts: false
+  vars:
+    app_user: azureuser
+    app_dir: "/home/{{ app_user }}/residefix"
+    swap_file: /swapfile
+    swap_size: 2G
+    dockerhub_user: supeeeeeeee
+    image_tag: latest   # the pipeline passes IMAGE_TAG here
+
+  tasks:
+    - name: Wait until the VM has started and accepts SSH
+      ansible.builtin.wait_for_connection:
+        timeout: 300
+
+    - name: Install Docker and Docker Compose (Ubuntu packages)
+      ansible.builtin.apt:
+        name: [docker.io, docker-compose-v2, curl]
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+        lock_timeout: 300   # a new VM may still be installing updates
+
+    - name: Start Docker now and on boot
+      ansible.builtin.service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Create the swap file
+      ansible.builtin.command: fallocate -l {{ swap_size }} {{ swap_file }}
+      args:
+        creates: "{{ swap_file }}"
+      register: swap_created
+
+    - name: Only root may read the swap file
+      ansible.builtin.file:
+        path: "{{ swap_file }}"
+        mode: "0600"
+
+    - name: Format the swap file
+      ansible.builtin.command: mkswap {{ swap_file }}
+      when: swap_created.changed
+
+    - name: Check which swap is on
+      ansible.builtin.command: swapon --show=NAME --noheadings
+      register: swap_on
+      changed_when: false
+
+    - name: Turn the swap on
+      ansible.builtin.command: swapon {{ swap_file }}
+      when: swap_file not in swap_on.stdout_lines
+
+    - name: Keep the swap after a reboot
+      ansible.builtin.lineinfile:
+        path: /etc/fstab
+        regexp: "^{{ swap_file }} "
+        line: "{{ swap_file }} none swap sw 0 0"
+
+    - name: Let {{ app_user }} run Docker
+      ansible.builtin.user:
+        name: "{{ app_user }}"
+        groups: docker
+        append: true
+
+    # compose.yaml has build: ./backend and ./frontend; the VM never builds,
+    # but the folders must exist for Compose to load the file.
+    - name: Create the app folders
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: "{{ app_user }}"
+        group: "{{ app_user }}"
+        mode: "0755"
+      loop:
+        - "{{ app_dir }}"
+        - "{{ app_dir }}/backend"
+        - "{{ app_dir }}/frontend"
+
+    - name: Copy compose.yaml to the VM
+      ansible.builtin.copy:
+        src: ../../compose.yaml
+        dest: "{{ app_dir }}/compose.yaml"
+        owner: "{{ app_user }}"
+        group: "{{ app_user }}"
+        mode: "0644"
+
+    - name: Choose which images to run, on port 80
+      ansible.builtin.copy:
+        dest: "{{ app_dir }}/.env"
+        content: |
+          BACKEND_IMAGE={{ dockerhub_user }}/residefix-backend:{{ image_tag }}
+          FRONTEND_IMAGE={{ dockerhub_user }}/residefix-frontend:{{ image_tag }}
+          RESIDEFIX_PORT=80
+        owner: "{{ app_user }}"
+        group: "{{ app_user }}"
+        mode: "0600"
+
+    - name: Pull the images from Docker Hub
+      ansible.builtin.command:
+        cmd: docker compose pull
+        chdir: "{{ app_dir }}"
+
+    - name: Run the app
+      ansible.builtin.command:
+        cmd: docker compose up -d --no-build --wait --wait-timeout 300
+        chdir: "{{ app_dir }}"
+
+    - name: Check the website from the Jenkins PC
+      ansible.builtin.uri:
+        url: "http://{{ inventory_hostname }}/api/health/ready"
+      delegate_to: localhost
+      become: false
+      register: site
+      until: site.status == 200
+      retries: 10
+      delay: 5
