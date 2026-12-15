@@ -101,15 +101,25 @@
         group: "{{ app_user }}"
         mode: "0600"
 
+    # Ubuntu's automatic updates can restart Docker while we deploy, so the next
+    # two steps try again after 30 seconds instead of failing at once.
     - name: Pull the images from Docker Hub
       ansible.builtin.command:
         cmd: docker compose pull
         chdir: "{{ app_dir }}"
+      register: pull
+      until: pull.rc == 0
+      retries: 5
+      delay: 30
 
     - name: Run the app
       ansible.builtin.command:
         cmd: docker compose up -d --no-build --wait --wait-timeout 300
         chdir: "{{ app_dir }}"
+      register: up
+      until: up.rc == 0
+      retries: 5
+      delay: 30
 
     - name: Check the website from the Jenkins PC
       ansible.builtin.uri:
