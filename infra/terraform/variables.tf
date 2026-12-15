@@ -4,8 +4,9 @@ variable "subscription_id" {
 }
 
 variable "ssh_public_key" {
-  description = "Contents of the lab PC's ~/.ssh/residefix_azure.pub (the public half only)"
+  description = "Contents of the lab PC's ~/.ssh/residefix_azure.pub (the public half only, safe to commit)"
   type        = string
+  default     = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILqbCeXjdZLq4XXw/NtqV+ReAgdG5oDvsJ0NYRyq70WG jenkins-residefix"
 
   validation {
     condition     = can(regex("^ssh-(ed25519|rsa) ", var.ssh_public_key))

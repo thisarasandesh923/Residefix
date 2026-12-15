@@ -1,5 +1,5 @@
 terraform {
-  required_version = ">= 1.6"
+  required_version = ">= 1.14" # 1.14 added "action" blocks
 
   required_providers {
     azurerm = {
