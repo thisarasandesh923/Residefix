@@ -129,11 +129,9 @@ it over SSH, so the VM needs nothing from GitHub.
 
 ### Terraform + Ansible (preferred)
 
-[`infra/README.md`](../infra/README.md) creates the VM with Terraform (from a Windows PC after
-`az login`) and configures it with Ansible (from the lab PC), replacing steps 2 and 3 below. It
-gives the DNS name `residefix-iac.indiasouthcentral.cloudapp.azure.com`; set `AZURE_HOST` to it.
-Steps 1, 4 and 5 still apply. The portal steps and
-[`scripts/azure-vm-setup.sh`](../scripts/azure-vm-setup.sh) are kept as a manual fallback.
+The **Residefix-CI** and **Residefix-CD** jobs ([JENKINS_JOBS_SI.md](JENKINS_JOBS_SI.md)) replace this
+job: CD creates the VM with Terraform and runs the app on it with Ansible
+([`infra/README.md`](../infra/README.md)). The steps below are kept as a manual fallback.
 
 ### Manual setup (portal)
 
