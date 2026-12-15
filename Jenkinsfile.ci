@@ -1,0 +1,65 @@
+// ResideFix CI pipeline (Jenkins job: Residefix-CI)
+// GitHub -> clone -> build Docker images -> push to Docker Hub
+
+pipeline {
+    // The lab agent that can run Docker
+    agent { label 'rootless-user-agent' }
+
+    options {
+        skipDefaultCheckout()       // we clone in our own stage below
+        disableConcurrentBuilds()   // one build at a time
+    }
+
+    triggers {
+        // Check GitHub for a new push every minute (GitHub cannot reach the lab PC)
+        pollSCM('* * * * *')
+    }
+
+    environment {
+        // Every build gets its own version: ci-1, ci-2, ci-3 ...
+        IMAGE_TAG = "ci-${BUILD_NUMBER}"
+    }
+
+    stages {
+        stage('Clone from GitHub') {
+            steps {
+                checkout scm
+            }
+        }
+
+        stage('Build Docker images') {
+            steps {
+                // Uses backend/Dockerfile and frontend/Dockerfile through compose.yaml
+                sh 'docker compose build'
+            }
+        }
+
+        stage('Push to Docker Hub') {
+            environment {
+                // Creates DOCKERHUB_USR (username) and DOCKERHUB_PSW (access token)
+                DOCKERHUB = credentials('dockerhub-creds')
+            }
+            steps {
+                sh '''
+                    set -e
+                    echo "$DOCKERHUB_PSW" | docker login -u "$DOCKERHUB_USR" --password-stdin
+
+                    for app in backend frontend; do
+                        for tag in "$IMAGE_TAG" latest; do
+                            docker tag "residefix/$app:latest" "$DOCKERHUB_USR/residefix-$app:$tag"
+                            docker push "$DOCKERHUB_USR/residefix-$app:$tag"
+                        done
+                    done
+                '''
+            }
+            post {
+                always { sh 'docker logout' }
+            }
+        }
+    }
+
+    post {
+        success { echo "CI passed: images pushed to Docker Hub with tag ${IMAGE_TAG}" }
+        failure { echo 'CI failed: open the red stage to see why' }
+    }
+}

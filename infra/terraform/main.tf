@@ -104,3 +104,12 @@ resource "azurerm_linux_virtual_machine" "vm" {
     version   = "latest"
   }
 }
+
+# Switches the VM on. Runs only when asked for (the CD pipeline does this):
+#   terraform apply -invoke=action.azurerm_virtual_machine_power.start
+action "azurerm_virtual_machine_power" "start" {
+  config {
+    virtual_machine_id = azurerm_linux_virtual_machine.vm.id
+    power_action       = "power_on"
+  }
+}
